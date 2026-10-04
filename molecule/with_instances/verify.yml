@@ -199,6 +199,40 @@
       changed_when: false
       failed_when: jls_noip.stdout != 'disable'
 
+    # vnet is opt-in, the molecule/vnet scenario covers vnet jails
+    - name: Verify jails share the host network stack
+      ansible.builtin.command:
+        cmd: /usr/sbin/jls -j {{ item }} vnet
+      loop:
+        - testjail1
+        - testjail2
+        - testjail3
+      register: jls_novnet
+      changed_when: false
+      failed_when: jls_novnet.stdout != 'inherit'
+
+    - name: Verify jail.conf files do not enable vnet
+      ansible.builtin.command:
+        cmd: grep -Eq '^[[:space:]]*vnet' /etc/jail.conf.d/{{ item }}.conf
+      loop:
+        - testjail1
+        - testjail2
+        - testjail3
+      register: novnet_conf
+      changed_when: false
+      failed_when: novnet_conf.rc != 1
+
+    - name: Verify jails use the non-vnet devfs ruleset
+      ansible.builtin.command:
+        cmd: /usr/sbin/jls -j {{ item }} devfs_ruleset
+      loop:
+        - testjail1
+        - testjail2
+        - testjail3
+      register: jls_devfs
+      changed_when: false
+      failed_when: jls_devfs.stdout != '4'
+
     # -- Jailed zfs dataset --
     - name: Verify testjail1 jail.conf attaches the jailed dataset
       ansible.builtin.command:

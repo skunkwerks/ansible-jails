@@ -30,6 +30,32 @@
                            (instance.ip6_addrs | default([])) }}"
     # to be templated out by either role or custom template
     instance_cfg: '/etc/jail.conf.d/{{ instance.name }}.conf'
+    # vnet: <bridge> or vnet: true, see setup.yml for the checks
+    instance_vnet: '{{ instance.vnet is defined and (instance.vnet is string or instance.vnet | bool) }}'
+    instance_vnet_bridge: '{{ instance.vnet if (instance.vnet is defined and instance.vnet is string) else "" }}'
+  tags: jails, facts
+
+- name: set instance vnet facts
+  set_fact:
+    # in-jail interfaces, epair<N>b, each with epair<N>a on the bridge
+    instance_vnet_ifaces: '{{ (instance_ip4_addrs + instance_ip6_addrs) | map("split", "|") | map("first") | unique | list
+                              if instance_vnet_bridge != "" else [] }}'
+    # the bridge settings, if the role manages this bridge
+    instance_vnet_bridge_cfg: '{{ jails_bridges_cfg | default([]) | selectattr("name", "equalto", instance_vnet_bridge) | first | default({}) }}'
+  tags: jails, facts
+
+# defaults to the bridge's first address of each family, if the role
+# manages the bridge. Set ip4_gateway or ip6_gateway to '' for none.
+- name: set instance vnet gateways
+  set_fact:
+    instance_ip4_gateway: >-
+      {{ instance.ip4_gateway if instance.ip4_gateway is defined
+         else (instance_vnet_bridge_cfg.ip4[0] | ansible.utils.ipaddr("address")
+               if (instance_vnet_bridge_cfg.ip4 | default([]) and instance_ip4_addrs) else "") }}
+    instance_ip6_gateway: >-
+      {{ instance.ip6_gateway if instance.ip6_gateway is defined
+         else (instance_vnet_bridge_cfg.ip6[0] | ansible.utils.ipaddr("address")
+               if (instance_vnet_bridge_cfg.ip6 | default([]) and instance_ip6_addrs) else "") }}
   tags: jails, facts
 
 - name: debug instance facts
@@ -51,6 +77,11 @@
       Network:
         instance_ip4_addrs: {{ instance_ip4_addrs }}
         instance_ip6_addrs: {{ instance_ip6_addrs }}
+        instance_vnet: {{ instance_vnet }}
+        instance_vnet_bridge: {{ instance_vnet_bridge }}
+        instance_vnet_ifaces: {{ instance_vnet_ifaces }}
+        instance_ip4_gateway: {{ instance_ip4_gateway }}
+        instance_ip6_gateway: {{ instance_ip6_gateway }}
       Config:
         instance_packages: {{ instance_packages }}
         instance_daemons: {{ instance_daemons }}
@@ -101,6 +132,16 @@
   loop: '{{ instance_daemons }}'
   when: instance.daemons is defined
   tags: jails, template, services
+
+# a vnet jail configures its own interfaces from rc.conf, jail(8) only
+# moves them in. The block is removed again if the jail stops using vnet.
+- name: configure vnet interfaces in rc.conf
+  blockinfile:
+    path: '{{ instance_etc }}/rc.conf'
+    marker: '# {mark} ansible-jails vnet'
+    block: "{{ lookup('template', 'instance.rc.conf.j2') }}"
+    state: '{{ "present" if instance_vnet_ifaces | length > 0 else "absent" }}'
+  tags: jails, network
 
 - name: install instance packages
   ansible.builtin.command:

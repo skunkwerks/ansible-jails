@@ -1,5 +1,7 @@
 ---
 - import_tasks: setup.yml
+# bridges and NAT, before any vnet jail starts
+- import_tasks: network.yml
 - import_tasks: template.yml
 # static role import as last task to act as a --start-from-task hook in plays
 - import_tasks: deploy.yml

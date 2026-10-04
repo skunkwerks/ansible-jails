@@ -32,11 +32,10 @@
         state: absent
       loop: '{{ test_jails }}'
 
+    # only the test names, lineinfile would drop the whole jail_list line
     - name: Remove test jails from jail_list in rc.conf.d
-      ansible.builtin.lineinfile:
-        path: /etc/rc.conf.d/jail
-        regexp: '.*{{ item }}.*'
-        state: absent
+      ansible.builtin.command:
+        cmd: /usr/sbin/sysrc -f /etc/rc.conf.d/jail jail_list-={{ item }}
       loop: '{{ test_jails }}'
       failed_when: false
 

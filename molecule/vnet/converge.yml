@@ -1,0 +1,40 @@
+---
+# VNET jails: `vnet: <bridge>` gives the jail its own network stack. The
+# role creates an epair per jail, named from the in-jail side used in the
+# addresses (epair99b -> epair99), adds the a side to the bridge, and
+# moves the b side into the jail, where rc.conf configures it. The role
+# also creates bridge99, persists it in /etc/rc.conf, sets each jail's
+# default route to the bridge, and NATs the bridge out of the host's
+# default route interface with pf.
+# High unit numbers avoid clashing with interfaces already on the host.
+# `vnet: true` gives an isolated stack with only loopback. vnet jails use
+# the devfsrules_jail_vnet ruleset (5) instead of devfsrules_jail (4).
+- name: Converge - vnet jails on a bridge
+  hosts: localhost
+  become: true
+  vars:
+    jails_zpool: zroot
+    jails_mount: /jails_test
+    jails_patch_template: false
+    jails_verify_template: false
+    jails_bridges:
+      - name: bridge99
+        ip4_addr: 10.99.0.1/24
+        ip6_addr: fd99::1/64
+        nat: true
+    jails_list:
+      - name: vnetjail1
+        vnet: bridge99
+        ip4_addr: 'epair99b|10.99.0.2/24'
+        ip6_addr: 'epair99b|fd99::2/64'
+      # list form, the second address becomes an alias
+      - name: vnetjail2
+        vnet: bridge99
+        ip4_addrs:
+          - 'epair100b|10.99.0.3/24'
+          - 'epair100b|10.99.0.4/32'
+      # own network stack with only lo0, no epair and no bridge
+      - name: vnetjail3
+        vnet: true
+  roles:
+    - role: ansible-jails

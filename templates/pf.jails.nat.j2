@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# translation for {{ b.name }}: its subnets leave via the egress address,
+# tagged so the pass rules can match them after translation
+{% for a in b.ip4 %}
+nat on {{ b.nat }} inet from {{ a | ansible.utils.ipaddr('network/prefix') }} to any tag {{ jails_pf_anchor }} -> ({{ b.nat }}:0)
+{% endfor %}
+{% if b.nat6 %}
+{% for a in b.ip6 %}
+nat on {{ b.nat }} inet6 from {{ a | ansible.utils.ipaddr('network/prefix') }} to any tag {{ jails_pf_anchor }} -> ({{ b.nat }}:0)
+{% endfor %}
+{% endif %}

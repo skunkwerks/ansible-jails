@@ -96,3 +96,24 @@ jails_mandatory_packages:
 # a list of jails to create, or just a variable from inventory or vars
 # by default only the templates will be prepared
 jails_list:       []
+
+# host bridges for vnet jails, created at runtime and kept in /etc/rc.conf
+# a jail joins one with `vnet: <bridge>`, see README for details
+jails_bridges:    []
+# - name: bridge0             # must be bridge<N>
+#   ip4_addr: 10.0.0.1/24     # or ip4_addrs: [...], first is the jails' gateway
+#   ip6_addr: fd00::1/64      # or ip6_addrs: [...]
+#   members: [vtnet1]         # optional host interfaces to add to the bridge
+#   nat: true                 # pf NAT out of the default route interface,
+#                             # or name the egress interface, e.g. vtnet0
+#   nat6: false               # NAT the IPv6 subnets too
+
+# devfsrules_jail_vnet from /etc/defaults/devfs.rules
+jails_vnet_devfs_ruleset: 5
+
+# pf anchor that holds the NAT and pass rules for bridges with nat
+jails_pf_anchor:      'jails'
+jails_pf_anchor_conf: '/etc/pf.jails.conf'
+# written to /etc/pf.conf only if that file does not exist yet
+# an existing pf.conf must reference the anchor itself, see README
+jails_pf_conf:        'templates/pf.conf.j2.default'

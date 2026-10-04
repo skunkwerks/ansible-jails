@@ -23,6 +23,48 @@
       {{ out }}
   tags: always
 
+# vnet: <bridge> gets one epair per in-jail interface, epair<N>b inside
+# the jail and epair<N>a on the bridge. vnet: true has only lo0.
+- name: check vnet jail interfaces
+  assert:
+    that:
+      - item.vnet is boolean or item.vnet is match("^[^|\\s]+\\Z")
+      - item.vnet is not string or ifaces | length > 0
+      - item.vnet is not string or ifaces | reject("match", "^epair[0-9]+b\\Z") | list | length == 0
+      - item.vnet is not sameas true or ifaces | length == 0
+    fail_msg: >
+      jail {{ item.name }} has vnet: {{ item.vnet | to_json }}, but addresses
+      on {{ ifaces | to_json }}. With vnet: <bridge>, every address must be on
+      an epair<N>b interface, and there must be at least one. With vnet: true,
+      the jail has only lo0 and must have no addresses.
+    quiet: true
+  loop: "{{ jails_list | selectattr('vnet', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  vars:
+    ifaces: >-
+      {{ (([item.ip4_addr] if (item.ip4_addr is defined and item.ip4_addr is string) else item.ip4_addrs | default([]))
+         + ([item.ip6_addr] if (item.ip6_addr is defined and item.ip6_addr is string) else item.ip6_addrs | default([])))
+         | map("split", "|") | map("first") | unique | list }}
+  tags: always
+
+- name: check no two vnet jails share an epair
+  assert:
+    that:
+      - epairs | length == epairs | unique | length
+    fail_msg: "each epair may belong to only one vnet jail, found {{ epairs | sort | to_json }}"
+    quiet: true
+  vars:
+    epairs: >-
+      {%- set out = [] -%}
+      {%- for j in jails_list if j.vnet is defined and j.vnet is string -%}
+      {%- set addrs = ([j.ip4_addr] if (j.ip4_addr is defined and j.ip4_addr is string) else j.ip4_addrs | default([]))
+                    + ([j.ip6_addr] if (j.ip6_addr is defined and j.ip6_addr is string) else j.ip6_addrs | default([])) -%}
+      {%- set _ = out.extend(addrs | map("split", "|") | map("first") | unique) -%}
+      {%- endfor -%}
+      {{ out }}
+  tags: always
+
 # the instance facts template needs ipaddr, which runs on the controller.
 # ansible.utils tries to import netaddr once, when the filter is first
 # used, so it must be installed before then for this run to find it
@@ -71,7 +113,7 @@
           the ansible.utils collection and the python netaddr library
           (net/py-netaddr) must be installed for {{ ansible_playbook_python }}
           on the ansible controller: {{ ansible_failed_result.msg }}
-  when: jails_list | length > 0
+  when: jails_list | length > 0 or jails_bridges | length > 0
   tags: always
 
 - name: set role facts

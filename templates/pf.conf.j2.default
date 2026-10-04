@@ -1,0 +1,14 @@
+# created by ansible-jails, as this host had no /etc/pf.conf
+# the role does not change this file again, edit it as needed
+# https://man.freebsd.org/pf.conf
+
+set skip on lo0
+
+nat-anchor "{{ jails_pf_anchor }}"
+
+# flags any, so connections open when pf starts, such as the ssh
+# session running ansible, get state mid-stream and are not dropped
+pass all flags any
+anchor "{{ jails_pf_anchor }}"
+
+load anchor "{{ jails_pf_anchor }}" from "{{ jails_pf_anchor_conf }}"

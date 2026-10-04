@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# fragments of the "{{ jails_pf_anchor }}" anchor, see /etc/pf.conf and
+# https://man.freebsd.org/pf.conf
+#
+# The role assembles every file in {{ jails_pf_anchor_conf }}.d into
+# {{ jails_pf_anchor_conf }}, in name order, so translation (nat-*) comes
+# before filtering (pass-*). Each play writes only its own bridges'
+# files, so plays with different bridges on one host do not overwrite
+# each other.

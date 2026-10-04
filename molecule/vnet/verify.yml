@@ -1,0 +1,372 @@
+---
+- name: Verify - vnet jails on a bridge
+  hosts: localhost
+  become: true
+  vars:
+    jails_mount: /jails_test
+    jails_arch: '{{ "aarch64" if ansible_facts["machine"] == "arm64" else ansible_facts["machine"] }}'
+    jails_machine: '{{ ansible_facts["machine"] }}'
+    jails_target: '{{ ansible_facts["distribution_release"] | regex_replace("-p[0-9]+$", "") }}'
+    template_tag: '{{ [jails_target, jails_machine, jails_arch] | join("-") }}'
+    instance_base: '{{ jails_mount }}/instances/{{ template_tag }}'
+    # jails attached to bridge99, vnetjail3 has only lo0
+    test_jails:
+      - { name: vnetjail1, epair: epair99 }
+      - { name: vnetjail2, epair: epair100 }
+    vnet_jails:
+      - vnetjail1
+      - vnetjail2
+      - vnetjail3
+    # nat: true in converge uses the default route interface
+    egress: '{{ ansible_facts["default_ipv4"]["interface"] }}'
+  tasks:
+    # -- Per-instance jail.conf --
+    - name: Verify jail.conf enables vnet
+      ansible.builtin.command:
+        cmd: grep -Eq '^[[:space:]]*vnet;' /etc/jail.conf.d/{{ item }}.conf
+      loop: '{{ vnet_jails }}'
+      changed_when: false
+
+    - name: Verify jail.conf uses the vnet devfs ruleset
+      ansible.builtin.command:
+        cmd: grep -Eq '^[[:space:]]*devfs_ruleset[[:space:]]*=[[:space:]]*5;' /etc/jail.conf.d/{{ item }}.conf
+      loop: '{{ vnet_jails }}'
+      changed_when: false
+
+    - name: Verify jail.conf moves the b side of the epair into the jail
+      ansible.builtin.command:
+        cmd: grep -q "vnet.interface = '{{ item.epair }}b';" /etc/jail.conf.d/{{ item.name }}.conf
+      loop: '{{ test_jails }}'
+      changed_when: false
+
+    - name: Verify jail.conf attaches the a side of the epair to the bridge
+      ansible.builtin.command:
+        cmd: grep -q 'addm {{ item.epair }}a' /etc/jail.conf.d/{{ item.name }}.conf
+      loop: '{{ test_jails }}'
+      changed_when: false
+
+    # vnet jails own their stack, so jail(8) must not be given addresses
+    - name: Verify jail.conf has no ip4 or ip6 parameters
+      ansible.builtin.command:
+        cmd: grep -Eq '^[[:space:]]*ip[46][.[:space:]]' /etc/jail.conf.d/{{ item }}.conf
+      loop: '{{ vnet_jails }}'
+      register: vnet_ip_params
+      changed_when: false
+      failed_when: vnet_ip_params.rc != 1
+
+    # -- Addresses are configured inside the jail by rc.conf --
+    - name: Verify vnetjail1 rc.conf configures the epair
+      ansible.builtin.command:
+        cmd: grep -qx '{{ item }}' {{ instance_base }}/vnetjail1/etc/rc.conf
+      loop:
+        - 'ifconfig_epair99b="inet 10.99.0.2/24"'
+        - 'ifconfig_epair99b_ipv6="inet6 fd99::2/64"'
+      changed_when: false
+
+    - name: Verify vnetjail2 rc.conf configures the epair with an alias
+      ansible.builtin.command:
+        cmd: grep -qx '{{ item }}' {{ instance_base }}/vnetjail2/etc/rc.conf
+      loop:
+        - 'ifconfig_epair100b="inet 10.99.0.3/24"'
+        - 'ifconfig_epair100b_alias0="inet 10.99.0.4/32"'
+      changed_when: false
+
+    - name: Verify vnetjail2 rc.conf has no IPv6 address
+      ansible.builtin.command:
+        cmd: grep -q 'ifconfig_epair100b_ipv6' {{ instance_base }}/vnetjail2/etc/rc.conf
+      register: no_ipv6
+      changed_when: false
+      failed_when: no_ipv6.rc != 1
+
+    # -- Running jails --
+    - name: Verify jails are running with their own network stack
+      ansible.builtin.command:
+        cmd: /usr/sbin/jls -j {{ item }} vnet
+      loop: '{{ vnet_jails }}'
+      register: jls_vnet
+      changed_when: false
+      failed_when: jls_vnet.stdout != 'new'
+
+    - name: Verify jails are running with the vnet devfs ruleset
+      ansible.builtin.command:
+        cmd: /usr/sbin/jls -j {{ item }} devfs_ruleset
+      loop: '{{ vnet_jails }}'
+      register: jls_devfs
+      changed_when: false
+      failed_when: jls_devfs.stdout != '5'
+
+    - name: Verify the a side of each epair is a bridge member on the host
+      ansible.builtin.command:
+        cmd: /sbin/ifconfig bridge99
+      register: bridge
+      changed_when: false
+      failed_when: >
+        'member: epair99a' not in bridge.stdout or
+        'member: epair100a' not in bridge.stdout
+
+    - name: Verify the b side of each epair is no longer on the host
+      ansible.builtin.command:
+        cmd: /sbin/ifconfig {{ item.epair }}b
+      loop: '{{ test_jails }}'
+      register: host_epair_b
+      changed_when: false
+      failed_when: host_epair_b.rc == 0
+
+    - name: Verify the b side of each epair is inside its jail
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec {{ item.name }} /sbin/ifconfig {{ item.epair }}b
+      loop: '{{ test_jails }}'
+      register: jail_epair_b
+      changed_when: false
+
+    - name: Verify jails do not see each other's epair
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail1 /sbin/ifconfig epair100b
+      register: foreign_epair
+      changed_when: false
+      failed_when: foreign_epair.rc == 0
+
+    - name: Verify addresses inside the jails
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec {{ item.name }} /sbin/ifconfig {{ item.epair }}b
+      loop:
+        - { name: vnetjail1, epair: epair99, addrs: ['inet 10.99.0.2 ', 'inet6 fd99::2 '] }
+        - { name: vnetjail2, epair: epair100, addrs: ['inet 10.99.0.3 ', 'inet 10.99.0.4 '] }
+      register: jail_addrs
+      changed_when: false
+      failed_when: item.addrs | reject('in', jail_addrs.stdout) | list | length > 0
+
+    # -- Connectivity across the bridge --
+    # retried as IPv6 addresses are tentative until DAD completes
+    - name: Verify jails reach the host and each other
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec {{ item.jail }} /sbin/ping {{ item.flag }} -c 1 -W 2000 {{ item.dest }}
+      loop:
+        - { jail: vnetjail1, flag: '-4', dest: 10.99.0.1 }
+        - { jail: vnetjail1, flag: '-6', dest: 'fd99::1' }
+        - { jail: vnetjail1, flag: '-4', dest: 10.99.0.3 }
+        - { jail: vnetjail1, flag: '-4', dest: 10.99.0.4 }
+        - { jail: vnetjail2, flag: '-4', dest: 10.99.0.2 }
+      register: ping
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: ping.rc == 0
+
+    # -- Isolated vnet jail, loopback only --
+    - name: Verify vnetjail3 jail.conf has no interfaces or bridge
+      ansible.builtin.command:
+        cmd: grep -Eq 'vnet\.interface|epair|bridge|addm' /etc/jail.conf.d/vnetjail3.conf
+      register: isolated_conf
+      changed_when: false
+      failed_when: isolated_conf.rc != 1
+
+    - name: Verify vnetjail3 rc.conf configures no interfaces
+      ansible.builtin.command:
+        cmd: grep -q '^ifconfig_' {{ instance_base }}/vnetjail3/etc/rc.conf
+      register: isolated_rc
+      changed_when: false
+      failed_when: isolated_rc.rc != 1
+
+    - name: Verify vnetjail3 has only lo0
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail3 /sbin/ifconfig -l
+      register: isolated_ifaces
+      changed_when: false
+      failed_when: isolated_ifaces.stdout | trim != 'lo0'
+
+    # unlike ip4 = 'disable', loopback still works in its own stack
+    - name: Verify vnetjail3 can use loopback
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail3 /sbin/ping {{ item }} -c 1 -W 2000 localhost
+      loop: ['-4', '-6']
+      register: isolated_lo
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: isolated_lo.rc == 0
+
+    - name: Verify vnetjail3 cannot reach the bridge
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail3 /sbin/ping -4 -c 1 -W 2000 10.99.0.1
+      register: isolated_ping
+      changed_when: false
+      failed_when: isolated_ping.rc == 0
+
+    - name: Verify vnetjail3 added nothing to the bridge
+      ansible.builtin.command:
+        cmd: /sbin/ifconfig bridge99
+      register: isolated_bridge
+      changed_when: false
+      failed_when: isolated_bridge.stdout_lines | select('search', 'member:') | list | length != 2
+
+    - name: Read instance fact for vnetjail3
+      ansible.builtin.command:
+        cmd: cat {{ instance_base }}/vnetjail3/usr/local/etc/ansible/facts.d/instance.fact
+      register: isolated_fact
+      changed_when: false
+
+    - name: Verify instance fact for vnetjail3 has no addresses
+      ansible.builtin.assert:
+        that:
+          - (isolated_fact.stdout | from_json).name == 'vnetjail3'
+          - (isolated_fact.stdout | from_json).ipv4 is undefined
+          - (isolated_fact.stdout | from_json).ipv6 is undefined
+
+    # -- Instance facts report the in-jail interface --
+    - name: Read instance fact for vnetjail1
+      ansible.builtin.command:
+        cmd: cat {{ instance_base }}/vnetjail1/usr/local/etc/ansible/facts.d/instance.fact
+      register: vnet_fact
+      changed_when: false
+
+    - name: Verify instance fact for vnetjail1
+      ansible.builtin.assert:
+        that:
+          - (vnet_fact.stdout | from_json).ipv4.address == '10.99.0.2'
+          - (vnet_fact.stdout | from_json).ipv4.interface == 'epair99b'
+          - (vnet_fact.stdout | from_json).ipv6.address == 'fd99::2'
+          - (vnet_fact.stdout | from_json).ipv6.interface == 'epair99b'
+
+    # -- Bridge created and persisted by the role --
+    - name: Read cloned_interfaces from rc.conf
+      ansible.builtin.command:
+        cmd: /usr/sbin/sysrc -n cloned_interfaces
+      register: cloned
+      changed_when: false
+      failed_when: "'bridge99' not in cloned.stdout.split()"
+
+    - name: Verify rc.conf configures bridge99 at boot
+      ansible.builtin.command:
+        cmd: grep -qx '{{ item }}' /etc/rc.conf
+      loop:
+        - 'ifconfig_bridge99="inet 10.99.0.1/24 up"'
+        - 'ifconfig_bridge99_ipv6="inet6 fd99::1/64"'
+      changed_when: false
+
+    - name: Verify bridge99 has the host addresses
+      ansible.builtin.command:
+        cmd: /sbin/ifconfig bridge99
+      register: bridge_addrs
+      changed_when: false
+      failed_when: >
+        'inet 10.99.0.1 ' not in bridge_addrs.stdout or
+        'inet6 fd99::1 ' not in bridge_addrs.stdout
+
+    # -- Default routes inside the jails point at the bridge --
+    - name: Verify jail rc.conf sets the default routes
+      ansible.builtin.command:
+        cmd: grep -qx '{{ item.line }}' {{ instance_base }}/{{ item.jail }}/etc/rc.conf
+      loop:
+        - { jail: vnetjail1, line: 'defaultrouter="10.99.0.1"' }
+        - { jail: vnetjail1, line: 'ipv6_defaultrouter="fd99::1"' }
+        - { jail: vnetjail2, line: 'defaultrouter="10.99.0.1"' }
+      changed_when: false
+
+    - name: Verify vnetjail2 has no IPv6 default route
+      ansible.builtin.command:
+        cmd: grep -q '^ipv6_defaultrouter=' {{ instance_base }}/vnetjail2/etc/rc.conf
+      register: no_gw6
+      changed_when: false
+      failed_when: no_gw6.rc != 1
+
+    - name: Verify vnetjail1 routes via the bridge
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail1 /sbin/route -n get -inet default
+      register: jail_route
+      changed_when: false
+      failed_when: "'gateway: 10.99.0.1' not in jail_route.stdout"
+
+    # -- NAT via pf --
+    - name: Verify IPv4 forwarding is enabled
+      ansible.builtin.command:
+        cmd: /sbin/sysctl -n net.inet.ip.forwarding
+      register: fwd
+      changed_when: false
+      failed_when: fwd.stdout != '1'
+
+    - name: Verify gateway and pf are enabled at boot
+      ansible.builtin.command:
+        cmd: /usr/sbin/sysrc -n {{ item }}
+      loop:
+        - gateway_enable
+        - pf_enable
+      register: boot_knobs
+      changed_when: false
+      failed_when: boot_knobs.stdout | upper != 'YES'
+
+    - name: Verify pf is running
+      ansible.builtin.command:
+        cmd: /sbin/pfctl -si
+      register: pf_info
+      changed_when: false
+      failed_when: pf_info.stdout is not search('Status:\s+Enabled')
+
+    - name: Verify the main ruleset uses the jails anchor
+      ansible.builtin.command:
+        cmd: /sbin/pfctl -sn
+      register: pf_main
+      changed_when: false
+      failed_when: "'nat-anchor \"jails\"' not in pf_main.stdout"
+
+    - name: Verify the jails anchor NATs the bridge subnet
+      ansible.builtin.command:
+        cmd: /sbin/pfctl -a jails -sn
+      register: pf_anchor
+      changed_when: false
+      failed_when: "'nat on ' ~ egress ~ ' inet from 10.99.0.0/24 to any' not in pf_anchor.stdout"
+
+    - name: Verify jails reach the host beyond the bridge
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail1 /sbin/ping -4 -c 1 -W 2000 {{ ansible_facts["default_ipv4"]["address"] }}
+      register: host_ping
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: host_ping.rc == 0
+
+    # the upstream gateway has no route back to 10.99.0.0/24, so a reply
+    # means the request was translated to the egress address
+    - name: Verify jails reach the upstream gateway through NAT
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail1 /sbin/ping -4 -c 1 -W 2000 {{ ansible_facts["default_ipv4"]["gateway"] }}
+      register: nat_ping
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: nat_ping.rc == 0
+
+    # -- Stop and start, epairs must not leak or clash --
+    - name: Stop vnetjail2
+      ansible.builtin.command:
+        cmd: service jail stop vnetjail2
+      changed_when: false
+
+    - name: Verify stopping vnetjail2 destroyed its epair
+      ansible.builtin.command:
+        cmd: /sbin/ifconfig {{ item }}
+      loop:
+        - epair100a
+        - epair100b
+      register: stopped_epair
+      changed_when: false
+      failed_when: stopped_epair.rc == 0
+
+    - name: Verify vnetjail1 is unaffected by stopping vnetjail2
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail1 /sbin/ping -4 -c 1 -W 2000 10.99.0.1
+      changed_when: false
+
+    - name: Start vnetjail2 again
+      ansible.builtin.command:
+        cmd: service jail faststart vnetjail2
+      changed_when: false
+
+    - name: Verify vnetjail2 is reachable after restart
+      ansible.builtin.command:
+        cmd: /usr/sbin/jexec vnetjail2 /sbin/ping -4 -c 1 -W 2000 10.99.0.2
+      register: restart_ping
+      changed_when: false
+      retries: 5
+      delay: 2
+      until: restart_ping.rc == 0

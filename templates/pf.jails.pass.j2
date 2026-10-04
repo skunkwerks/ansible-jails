@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# filtering for {{ b.name }}: only applies if /etc/pf.conf has
+# `anchor "{{ jails_pf_anchor }}"`. The epair group covers the host side
+# of every epair, which pf only sees when net.link.bridge.pfil_member=1.
+pass quick on epair all
+pass quick on {{ b.name }} all
+pass out quick on {{ b.nat }} all tagged {{ jails_pf_anchor }}

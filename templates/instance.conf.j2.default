@@ -7,7 +7,21 @@
 
     path = '{{ instance_dir }}';
 
-{% if instance_ip4_addrs | length > 0 %}
+{% if instance_vnet %}
+{# own network stack, so no ip4 or ip6 parameters. Each epair is made
+   before the jail, its b side moved in by jail(8), and destroyed after
+   the jail is removed, which also takes the b side with it.
+   Addresses are set inside the jail from its rc.conf #}
+    vnet;
+{% for iface in instance_vnet_ifaces %}
+{% set epair = iface[:-1] %}
+    vnet.interface {{ '=' if loop.first else '+=' }} '{{ iface }}';
+    exec.prestart += "/sbin/ifconfig {{ epair }}a >/dev/null 2>&1 || /sbin/ifconfig {{ epair }} create";
+    exec.prestart += "/sbin/ifconfig {{ instance_vnet_bridge }} addm {{ epair }}a";
+    exec.prestart += "/sbin/ifconfig {{ epair }}a up";
+    exec.poststop += "if /sbin/ifconfig {{ epair }}a >/dev/null 2>&1; then /sbin/ifconfig {{ epair }}a destroy; fi";
+{% endfor %}
+{% elif instance_ip4_addrs | length > 0 %}
     ip4.addr = '{{ instance_ip4_addrs[0] }}';
 {% for addr in instance_ip4_addrs[1:] %}
     ip4.addr += '{{ addr }}';
@@ -15,6 +29,7 @@
 {% else %}
     ip4 = 'disable';
 {% endif %}
+{% if not instance_vnet %}
 {% if instance_ip6_addrs | length > 0 %}
     ip6.addr = '{{ instance_ip6_addrs[0] }}';
 {% for addr in instance_ip6_addrs[1:] %}
@@ -22,6 +37,7 @@
 {% endfor %}
 {% else %}
     ip6 = 'disable';
+{% endif %}
 {% endif %}
 
 {% if instance.log is defined %}
@@ -63,7 +79,7 @@
     children.max=0;
     sysvmsg=disable;
     sysvsem=disable;
-    devfs_ruleset=4;
+    devfs_ruleset={{ jails_vnet_devfs_ruleset if instance_vnet else 4 }};
     enforce_statfs=1;
     securelevel=2;
     allow.mount.zfs;

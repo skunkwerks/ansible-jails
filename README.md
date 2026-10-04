@@ -37,6 +37,11 @@ versus being able to deploy jails in parallel, across different plays.
 History
 -------
 
+- 2.5.0: add VNET jails
+    - `vnet: <bridge>` jails get an epair per interface, made by jail(8)
+    - `vnet: true` jails get their own stack with only lo0
+    - create and persist host bridges from `jails_bridges`
+    - optional NAT for bridges, using a pf anchor
 - 2.4.0: minor clean-ups mostly for IPv6 handling
     - enforce no trailing whitespace incl newlines in addresses
     - use ansible subnet module instead of lazy ipv6 string truncation
@@ -220,6 +225,24 @@ Example Playbook
         - sshd
         - syslogd
 
+    # VNET, the jail gets its own network stack, see VNET jails below
+    # addresses must be on epair<N>b, the epair is made when the jail starts
+    - name: cortado
+      vnet: bridge0
+      ip4_addr: epair10b|10.0.0.10/24
+      ip6_addr: epair10b|fd00::10/64
+    # own network stack with only lo0
+    - name: decaf
+      vnet: true
+
+    # host bridges for VNET jails, created and kept in /etc/rc.conf
+    jails_bridges:
+      - name: bridge0
+        ip4_addr: 10.0.0.1/24
+        ip6_addr: fd00::1/64
+        # NAT out of the default route interface, or name one, e.g. vtnet0
+        nat: true
+
     # your ansible role to be applied to the templated directory prior to final snapshot
     # note this is *not* a jail yet, so your roles should rely on chroot or full paths.
     jails_template_role: 'my_template_role'
@@ -288,6 +311,110 @@ managed separately from critical jailed data:
 
 If this dataset is set with `canmount: off`, you can create child
 datasets that can mounted at arbitrary locations within the jail.
+
+VNET jails
+----------
+
+A jail with `vnet` gets its own network stack, with its own interfaces,
+routes, and firewall. There are two forms:
+
+- `vnet: <bridge>` attaches the jail to a host bridge with an
+    [`epair(4)`](https://man.freebsd.org/epair) per in-jail interface
+- `vnet: true` gives the jail only `lo0`, with no route to anywhere
+
+Each address names the interface inside the jail, which must be
+`epair<N>b`. The role derives `epair<N>` from it, so pick a unit number
+that no other jail or host interface uses. The role checks there are no
+duplicates within `jails_list`, but not across plays.
+
+```yaml
+jails_list:
+  - name: cortado
+    vnet: bridge0
+    ip4_addrs:
+      - epair10b|10.0.0.10/24
+      - epair10b|10.0.0.11/32
+    ip6_addr: epair10b|fd00::10/64
+```
+
+jail(8) does the work when the jail starts and stops:
+
+- `exec.prestart` creates `epair10`, adds `epair10a` to `bridge0` and
+    brings it up
+- `vnet.interface` moves `epair10b` into the jail, where the jail's own
+    `/etc/rc.conf` sets the addresses, in a block marked `ansible-jails vnet`.
+    Extra addresses become `ifconfig_epair10b_alias<N>` entries
+- `exec.poststop` destroys `epair10a`, which also destroys `epair10b`
+
+VNET jails use devfs ruleset 5, `devfsrules_jail_vnet`, set by
+`jails_vnet_devfs_ruleset`. The kernel needs `options VIMAGE`, which
+GENERIC has.
+
+### Bridges
+
+The bridge named in `vnet:` can be one you manage yourself, or one listed
+in `jails_bridges`. For those, the role creates the bridge if it is
+missing, adds any missing addresses and members, adds it to
+`cloned_interfaces`, and writes its `ifconfig_bridge<N>` settings into
+`/etc/rc.conf` in a block of its own, marked `ansible-jails bridge<N>`,
+so plays with different bridges on one host do not overwrite each other.
+It never removes addresses or members from a running bridge, and a
+bridge dropped from the play keeps its block and `cloned_interfaces`
+entry.
+
+```yaml
+jails_bridges:
+  - name: bridge0          # must be bridge<N>
+    ip4_addrs:             # or ip4_addr, the first is the jails' gateway
+      - 10.0.0.1/24
+    ip6_addr: fd00::1/64   # or ip6_addrs
+    members: [vtnet1]      # optional host interfaces to bridge
+    nat: true              # or an interface name, see below
+    nat6: false            # NAT the IPv6 subnets too
+```
+
+A jail on a bridge from `jails_bridges` gets `defaultrouter` and
+`ipv6_defaultrouter` set to the bridge's first address of each family,
+when the jail has an address of that family. Override this per jail with
+`ip4_gateway` and `ip6_gateway`, or set them to `''` for no default route.
+
+Adding a physical interface with `members` puts the jails on that
+network directly, so NAT is not needed. Members must be up, and should
+not hold the host's own addresses, as those belong on the bridge.
+
+### NAT
+
+`nat: true` translates the bridge's subnets to the address of the
+interface holding the host's default IPv4 route. `nat: vtnet0` names the
+egress interface instead. For any bridge with NAT, the role:
+
+- sets `gateway_enable` and `pf_enable` in `/etc/rc.conf`, plus
+    `ipv6_gateway_enable` if `nat6` is set, and turns forwarding on now
+- writes the bridge's rules to `/etc/pf.jails.conf.d/`, and assembles
+    every file there into `/etc/pf.jails.conf`, loaded into the pf
+    anchor `jails`. Plays with different bridges on one host each keep
+    their own rules
+- creates `/etc/pf.conf` from `templates/pf.conf.j2.default` only if
+    the host has none, and starts pf if it is not running
+- reloads only the anchor when its rules change, so other rules and
+    existing states stay
+
+An existing `/etc/pf.conf` is never changed. It must use the anchor, or
+the role stops with an error before loading anything:
+
+```
+nat-anchor "jails"
+anchor "jails"
+load anchor "jails" from "/etc/pf.jails.conf"
+```
+
+The `anchor` line is needed only if your own filter rules block traffic.
+The anchor passes everything on the bridge, on the host side of every
+epair, and the translated traffic leaving the egress interface. Change
+the anchor name and file with `jails_pf_anchor` and `jails_pf_anchor_conf`.
+
+Starting pf for the first time can drop existing connections, including
+the one ansible is using, if a pre-existing `/etc/pf.conf` blocks them.
 
 License
 -------

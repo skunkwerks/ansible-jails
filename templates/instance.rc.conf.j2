@@ -1,0 +1,23 @@
+{% for iface in instance_vnet_ifaces %}
+{% set v4 = instance_ip4_addrs | select('match', '^' ~ iface ~ '\\|') | map('split', '|') | map('last') | list %}
+{% set v6 = instance_ip6_addrs | select('match', '^' ~ iface ~ '\\|') | map('split', '|') | map('last') | list %}
+{% set n = namespace(alias=0) %}
+ifconfig_{{ iface }}="{{ ('inet ' ~ v4[0]) if v4 else 'up' }}"
+{% if v6 %}
+ifconfig_{{ iface }}_ipv6="inet6 {{ v6[0] }}"
+{% endif %}
+{% for a in v4[1:] %}
+ifconfig_{{ iface }}_alias{{ n.alias }}="inet {{ a }}"
+{% set n.alias = n.alias + 1 %}
+{% endfor %}
+{% for a in v6[1:] %}
+ifconfig_{{ iface }}_alias{{ n.alias }}="inet6 {{ a }}"
+{% set n.alias = n.alias + 1 %}
+{% endfor %}
+{% endfor %}
+{% if instance_ip4_gateway %}
+defaultrouter="{{ instance_ip4_gateway }}"
+{% endif %}
+{% if instance_ip6_gateway %}
+ipv6_defaultrouter="{{ instance_ip6_gateway }}"
+{% endif %}

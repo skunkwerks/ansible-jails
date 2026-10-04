@@ -1,0 +1,336 @@
+---
+# host side of vnet jails: bridges, and optional NAT via a pf anchor
+# epairs are created and destroyed by jail(8), see instance.conf.j2.default
+
+# also used by instance.yml, so it must run under --tags instance too
+- name: set bridge facts
+  set_fact:
+    cacheable: yes
+    # single item or list handling, as for jail addresses
+    # nat is resolved to the egress interface name, or '' for no NAT
+    jails_bridges_cfg: >-
+      {%- set out = [] -%}
+      {%- for b in jails_bridges -%}
+      {%- set ip4 = [b.ip4_addr] if (b.ip4_addr is defined and b.ip4_addr is string) else b.ip4_addrs | default([]) -%}
+      {%- set ip6 = [b.ip6_addr] if (b.ip6_addr is defined and b.ip6_addr is string) else b.ip6_addrs | default([]) -%}
+      {%- set nat = b.nat | default(false) -%}
+      {%- set egress = nat if nat is string
+            else (ansible_facts['default_ipv4']['interface'] | default('') if nat else '') -%}
+      {%- set _ = out.append({
+            'name': b.name,
+            'ip4': ip4,
+            'ip6': ip6,
+            'members': b.members | default([]),
+            'nat': egress,
+            'nat_requested': nat is string or nat | bool,
+            'nat6': b.nat6 | default(false) | bool,
+          }) -%}
+      {%- endfor -%}
+      {{ out }}
+    jails_bridges_nat: '{{ jails_bridges | selectattr("nat", "defined") | rejectattr("nat", "sameas", false) | list | length > 0 }}'
+  tags: always
+
+- name: check bridge definitions
+  assert:
+    that:
+      - item.name is match("^bridge[0-9]+\\Z")
+      - item.members | select('match', "^[^\\s|]+\\Z") | list | length == item.members | length
+      - not item.nat_requested or item.nat | length > 0
+      - not item.nat_requested or item.ip4 | length > 0 or (item.nat6 and item.ip6 | length > 0)
+    fail_msg: >
+      bridge {{ item.name | to_json }} must be named bridge<N>, have plain
+      interface names as members, and if nat is set, have an address to NAT
+      and an egress interface. nat: true needs a default IPv4 route on the host.
+    quiet: true
+  loop: '{{ jails_bridges_cfg }}'
+  loop_control:
+    label: '{{ item.name }}'
+  tags: always
+
+- name: configure jail bridges
+  block:
+  - name: check if bridges exist
+    ansible.builtin.command:
+      cmd: /sbin/ifconfig {{ item.name }}
+    loop: '{{ jails_bridges_cfg }}'
+    loop_control:
+      label: '{{ item.name }}'
+    register: bridge_check
+    changed_when: false
+    failed_when: false
+    check_mode: false
+
+  - name: create missing bridges
+    ansible.builtin.command:
+      cmd: /sbin/ifconfig {{ item.item.name }} create up
+    loop: '{{ bridge_check.results }}'
+    loop_control:
+      label: '{{ item.item.name }}'
+    register: bridge_create
+    failed_when: false
+    when: item.rc != 0
+
+  # a renamed interface keeps its cloner unit, so after
+  # ifconfig_bridge0_name="cni-podman0" (podman), bridge0 does not
+  # exist, but cannot be created either
+  - name: check bridges were created
+    assert:
+      that:
+        - item is skipped or item.rc == 0
+      fail_msg: >
+        could not create {{ item.item.item.name }}: {{ item.stderr | default('') }}.
+        If it "already exists" but ifconfig cannot find it, another interface
+        was renamed from it and still holds the unit, see `ifconfig -g bridge`.
+        Pick another unit number for the bridge.
+      quiet: true
+    loop: '{{ bridge_create.results }}'
+    loop_control:
+      label: '{{ item.item.item.name }}'
+
+  - name: read bridge state
+    ansible.builtin.command:
+      cmd: /sbin/ifconfig {{ item.name }}
+    loop: '{{ jails_bridges_cfg }}'
+    loop_control:
+      label: '{{ item.name }}'
+    register: bridge_state
+    changed_when: false
+    check_mode: false
+
+  # only add what is missing, so bridges made by hand or at boot are left
+  # alone, and a re-run reports no changes. Nothing is ever removed.
+  - name: bring bridges up and add missing addresses and members
+    ansible.builtin.command:
+      cmd: /sbin/ifconfig {{ item }}
+    loop: >-
+      {%- set out = [] -%}
+      {%- for r in bridge_state.results | default([]) -%}
+      {%- set b = r.item -%}
+      {%- if r.stdout_lines[0] is not search("<UP[,>]") -%}
+      {%- set _ = out.append(b.name ~ " up") -%}
+      {%- endif -%}
+      {%- for a in b.ip4 if ("inet " ~ (a | ansible.utils.ipaddr("address")) ~ " ") not in r.stdout -%}
+      {%- set _ = out.append(b.name ~ " inet " ~ a ~ " alias") -%}
+      {%- endfor -%}
+      {%- if b.ip6 | length > 0 and r.stdout is search("IFDISABLED") -%}
+      {%- set _ = out.append(b.name ~ " inet6 -ifdisabled") -%}
+      {%- endif -%}
+      {%- for a in b.ip6 if ("inet6 " ~ (a | ansible.utils.ipaddr("address")) ~ " ") not in r.stdout -%}
+      {%- set _ = out.append(b.name ~ " inet6 " ~ a ~ " alias") -%}
+      {%- endfor -%}
+      {%- for m in b.members if ("member: " ~ m ~ " ") not in r.stdout -%}
+      {%- set _ = out.append(b.name ~ " addm " ~ m) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+  - name: add bridges to cloned_interfaces
+    community.general.sysrc:
+      name: cloned_interfaces
+      value: '{{ item.name }}'
+      state: value_present
+    loop: '{{ jails_bridges_cfg }}'
+    loop_control:
+      label: '{{ item.name }}'
+
+  # one block per bridge, so plays with different bridges on the same
+  # host do not overwrite each other. Changing a bridge's addresses in
+  # the play changes them at next boot. A bridge dropped from the play
+  # keeps its block, as it keeps its cloned_interfaces entry.
+  - name: persist bridge configuration in rc.conf
+    blockinfile:
+      path: /etc/rc.conf
+      marker: '# {mark} ansible-jails {{ b.name }}'
+      validate: /bin/sh -n %s
+      block: |
+        {% set n = namespace(alias=0) %}
+        {% set first = (["inet " ~ b.ip4[0]] if b.ip4 else []) + b.members | map("regex_replace", "^", "addm ") | list + ["up"] %}
+        ifconfig_{{ b.name }}="{{ first | join(" ") }}"
+        {% if b.ip6 %}
+        ifconfig_{{ b.name }}_ipv6="inet6 {{ b.ip6[0] }}"
+        {% endif %}
+        {% for a in b.ip4[1:] %}
+        ifconfig_{{ b.name }}_alias{{ n.alias }}="inet {{ a }}"
+        {% set n.alias = n.alias + 1 %}
+        {% endfor %}
+        {% for a in b.ip6[1:] %}
+        ifconfig_{{ b.name }}_alias{{ n.alias }}="inet6 {{ a }}"
+        {% set n.alias = n.alias + 1 %}
+        {% endfor %}
+    loop: '{{ jails_bridges_cfg }}'
+    loop_control:
+      loop_var: b
+      label: '{{ b.name }}'
+
+  # older role versions wrote one block for all of a play's bridges. Drop
+  # it once this play has its own block for every bridge named in it.
+  - name: read rc.conf for a combined bridges block
+    ansible.builtin.slurp:
+      path: /etc/rc.conf
+    register: rc_conf
+
+  - name: remove the combined bridges block
+    blockinfile:
+      path: /etc/rc.conf
+      marker: '# {mark} ansible-jails bridges'
+      state: absent
+    vars:
+      old_block: >-
+        {{ (rc_conf.content | b64decode).split('# BEGIN ansible-jails bridges\n', 1)[-1]
+           .split('# END ansible-jails bridges', 1)[0] }}
+      old_bridges: '{{ old_block | regex_findall("(?m)^ifconfig_(bridge[0-9]+)=") | unique }}'
+    when:
+      - "'# BEGIN ansible-jails bridges' in rc_conf.content | b64decode"
+      - old_bridges | difference(jails_bridges_cfg | map(attribute='name')) | length == 0
+  # endblock
+  when: jails_bridges | length > 0
+  tags: jails, network, bridge
+
+- name: configure NAT for jail bridges
+  block:
+  - name: enable forwarding and pf at boot
+    community.general.sysrc:
+      name: '{{ item }}'
+      value: 'YES'
+    loop: >-
+      {{ ["gateway_enable", "pf_enable"]
+         + (["ipv6_gateway_enable"] if jails_bridges_cfg | selectattr("nat6") | list else []) }}
+
+  - name: read forwarding sysctls
+    ansible.builtin.command:
+      cmd: /sbin/sysctl -n net.inet.ip.forwarding net.inet6.ip6.forwarding
+    register: forwarding
+    changed_when: false
+    check_mode: false
+
+  - name: enable IPv4 forwarding
+    ansible.builtin.command:
+      cmd: /sbin/sysctl net.inet.ip.forwarding=1
+    when: forwarding.stdout_lines[0] != '1'
+
+  - name: enable IPv6 forwarding
+    ansible.builtin.command:
+      cmd: /sbin/sysctl net.inet6.ip6.forwarding=1
+    when:
+      - jails_bridges_cfg | selectattr("nat6") | list | length > 0
+      - forwarding.stdout_lines[1] != '1'
+
+  # pfctl -n validation below wants /dev/pf. A vnet jail has its own pf,
+  # but cannot load modules, kldload -n still asks the kernel to, so the
+  # host must have loaded pf already
+  - name: load pf kernel module
+    ansible.builtin.shell:
+      cmd: /sbin/kldstat -q -m pf || /sbin/kldload pf
+    changed_when: false
+
+  # one translation and one pass file per bridge, assembled below with
+  # those of other plays, so no play drops another play's bridges
+  - name: create pf anchor fragment dir
+    file:
+      path: '{{ jails_pf_anchor_conf }}.d'
+      state: directory
+      mode: '0750'
+
+  - name: create pf anchor header
+    template:
+      src: pf.jails.conf.j2
+      dest: '{{ jails_pf_anchor_conf }}.d/00-header.conf'
+      mode: '0640'
+
+  - name: create pf anchor rules per bridge
+    template:
+      src: 'pf.jails.{{ item.0 }}.j2'
+      dest: '{{ jails_pf_anchor_conf }}.d/{{ item.0 }}-{{ item.1.name }}.conf'
+      mode: '0640'
+    loop: '{{ ["nat", "pass"] | product(jails_bridges_cfg | selectattr("nat")) | list }}'
+    loop_control:
+      label: '{{ item.0 }}-{{ item.1.name }}'
+    vars:
+      b: '{{ item.1 }}'
+
+  - name: remove pf anchor rules for bridges without NAT
+    file:
+      path: '{{ jails_pf_anchor_conf }}.d/{{ item.0 }}-{{ item.1.name }}.conf'
+      state: absent
+    loop: '{{ ["nat", "pass"] | product(jails_bridges_cfg | rejectattr("nat")) | list }}'
+    loop_control:
+      label: '{{ item.0 }}-{{ item.1.name }}'
+
+  - name: assemble pf anchor rules
+    assemble:
+      src: '{{ jails_pf_anchor_conf }}.d'
+      dest: '{{ jails_pf_anchor_conf }}'
+      regexp: '\.conf$'
+      mode: '0640'
+      validate: /sbin/pfctl -nf %s
+    register: pf_anchor_conf
+
+  # force: false so an existing firewall configuration is never replaced
+  - name: create pf.conf if the host has none
+    template:
+      src: '{{ jails_pf_conf }}'
+      dest: /etc/pf.conf
+      mode: '0640'
+      force: false
+      validate: /sbin/pfctl -nf %s
+    register: pf_conf
+
+  # check before loading anything, a pf.conf without the anchor would
+  # start pf without NAT
+  - name: parse pf.conf
+    ansible.builtin.command:
+      cmd: /sbin/pfctl -nvf /etc/pf.conf
+    register: pf_conf_parsed
+    changed_when: false
+    check_mode: false
+
+  - name: check pf.conf references the jails anchor
+    assert:
+      that:
+        - pf_conf_parsed.stdout is search('nat-anchor "' ~ jails_pf_anchor ~ '"')
+        - pf_conf_parsed.stdout is search('(^|\n)anchor "' ~ jails_pf_anchor ~ '"')
+      fail_msg: |
+        /etc/pf.conf already exists and does not use the jails anchor. Add:
+          nat-anchor "{{ jails_pf_anchor }}"
+          anchor "{{ jails_pf_anchor }}"
+          load anchor "{{ jails_pf_anchor }}" from "{{ jails_pf_anchor_conf }}"
+      quiet: true
+
+  - name: read pf status
+    ansible.builtin.command:
+      cmd: /sbin/pfctl -si
+    register: pf_status
+    changed_when: false
+    check_mode: false
+
+  # service pf start loads pf.conf, and with it the anchor
+  - name: start pf
+    ansible.builtin.command:
+      cmd: service pf start
+    when: pf_status.stdout is not search('Status:\s+Enabled')
+    register: pf_started
+
+  - name: reload pf.conf
+    ansible.builtin.command:
+      cmd: service pf reload
+    when:
+      - pf_started is skipped
+      - pf_conf is changed
+    register: pf_reloaded
+
+  - name: read jails anchor NAT rules
+    ansible.builtin.command:
+      cmd: /sbin/pfctl -a {{ jails_pf_anchor }} -sn
+    register: pf_anchor_rules
+    changed_when: false
+    check_mode: false
+
+  # reload only the anchor, the rest of the ruleset and its states stay
+  - name: load jails anchor rules
+    ansible.builtin.command:
+      cmd: /sbin/pfctl -a {{ jails_pf_anchor }} -f {{ jails_pf_anchor_conf }}
+    when: >
+      pf_anchor_conf is changed or pf_anchor_rules.stdout | trim == ''
+  # endblock
+  when: jails_bridges_nat | bool
+  tags: jails, network, nat

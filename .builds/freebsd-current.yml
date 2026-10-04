@@ -36,3 +36,7 @@ tasks:
   - tarball: |
       cd ansible-jails
       make test-tarball
+  # last, as it changes host networking: a bridge, forwarding and pf
+  - vnet: |
+      cd ansible-jails
+      make test-vnet
