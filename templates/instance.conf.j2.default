@@ -30,8 +30,11 @@
 
     exec.start = "/bin/sh /etc/rc";
     exec.stop = "/bin/sh /etc/rc.shutdown jail";
-    exec.timeout = 5;
-    stop.timeout = 300;
+    # exec.timeout applies to every command, including /etc/rc, so a slow
+    # start removes the jail, and a slow exec.stop leaves it running.
+    # Unset, jail(8) waits indefinitely, and stop.timeout defaults to 10s.
+    # exec.timeout = 5;
+    # stop.timeout = 300;
 
     # move additional dataset into jails if defined
 {% if instance.zfs is defined %}
