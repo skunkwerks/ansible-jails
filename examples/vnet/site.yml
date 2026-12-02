@@ -1,0 +1,89 @@
+---
+# 1. the jail host: bridge100, NAT, and the outer jail
+- name: Jail host with the outer VNET jail
+  hosts: jailhost
+  pre_tasks:
+    # outer creates its own datasets beneath this one
+    - name: Create the dataset delegated to outer
+      community.general.zfs:
+        name: zroot/outer
+        state: present
+        extra_zfs_properties:
+          jailed: 'on'
+          mountpoint: none
+  roles:
+    - role: ansible-jails
+
+# 2. the same role, inside outer, over sshjail: bridge0, NAT, and the
+# three inner jails as children of outer
+- name: Outer jail with three inner jails
+  hosts: outer
+  roles:
+    - role: ansible-jails
+
+# 3. inside each inner jail, which only has outer's network to use
+- name: Inner jails reach the internet through outer and the jail host
+  hosts: inners
+  gather_facts: false
+  tasks:
+    # the jails have only just started, and IPv6 addresses are tentative
+    # until duplicate address detection is done, hence the retries
+    - name: Reach the other inner jails across outer's bridge
+      ansible.builtin.command:
+        cmd: /sbin/ping -c 1 -W 2000 {{ item }}
+      loop:
+        - 192.168.200.11
+        - 192.168.200.12
+        - 192.168.200.13
+        - fd00:192:168:200::11
+        - fd00:192:168:200::12
+        - fd00:192:168:200::13
+      changed_when: false
+      register: ping
+      retries: 5
+      delay: 2
+      until: ping.rc == 0
+
+    - name: Reach outer's uplink and the jail host
+      ansible.builtin.command:
+        cmd: /sbin/ping -c 1 -W 2000 {{ item }}
+      loop:
+        - 192.168.100.2
+        - 192.168.100.1
+        - fd00:192:168:100::1
+      changed_when: false
+      register: ping
+      retries: 5
+      delay: 2
+      until: ping.rc == 0
+
+    - name: Reach the internet by address over IPv4
+      ansible.builtin.command:
+        cmd: /sbin/ping -4 -c 1 -W 2000 9.9.9.9
+      changed_when: false
+      register: ping
+      retries: 5
+      delay: 2
+      until: ping.rc == 0
+
+    - name: Resolve a name
+      ansible.builtin.command:
+        cmd: /usr/bin/drill -Q pkg.FreeBSD.org A
+      register: drill
+      changed_when: false
+      failed_when: drill.rc != 0 or drill.stdout | trim == ''
+
+    - name: Fetch over HTTPS
+      ansible.builtin.command:
+        cmd: /usr/bin/fetch -q -o /dev/null https://pkg.FreeBSD.org/
+      changed_when: false
+
+    # fails if the jail host has no IPv6 default route of its own
+    - name: Reach the internet by address over IPv6
+      ansible.builtin.command:
+        cmd: /sbin/ping -6 -c 1 -W 2000 2620:fe::fe
+      changed_when: false
+      register: ping
+      retries: 5
+      delay: 2
+      until: ping.rc == 0

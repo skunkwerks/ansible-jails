@@ -1,0 +1,8 @@
+---
+# only the jail host is listed. The role adds the outer jail as
+# outer@<ansible_ssh_host>, and the role run inside outer adds the inner
+# jails as outer.inner1@<ansible_ssh_host> and so on, reached with sshjail.
+all:
+  hosts:
+    jailhost:
+      ansible_ssh_host: jailhost.example.org

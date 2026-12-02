@@ -42,6 +42,8 @@ History
     - `vnet: true` jails get their own stack with only lo0
     - create and persist host bridges from `jails_bridges`
     - optional NAT for bridges, using a pf anchor
+    - nested jails, when the role runs inside a VNET jail
+    - add `examples/vnet`, an outer VNET jail with three inner jails
 - 2.4.0: minor clean-ups mostly for IPv6 handling
     - enforce no trailing whitespace incl newlines in addresses
     - use ansible subnet module instead of lazy ipv6 string truncation
@@ -415,6 +417,81 @@ the anchor name and file with `jails_pf_anchor` and `jails_pf_anchor_conf`.
 
 Starting pf for the first time can drop existing connections, including
 the one ansible is using, if a pre-existing `/etc/pf.conf` blocks them.
+
+### Nested VNET jails
+
+A VNET jail can run the role itself, with its own bridges, NAT and
+jails. Run the role on the host, then again on the jail, which the role
+has added to the inventory as `<jail>@<host>`. The jails it creates
+there are children of that jail, and are added as `<jail>.<child>@<host>`,
+the name the host's `jls` and sshjail use for them.
+
+The parent jail needs more than a normal jail. Give it through
+`tunables`, and a dataset of its own through `zfs`:
+
+```yaml
+jails_list:
+  - name: outer
+    vnet: bridge100
+    ip4_addr: epair1b|192.168.100.2/24
+    zfs: zroot/outer       # create with jailed=on, before the jail starts
+    daemons: [zfs]         # mount it, and start the children, at boot
+    tunables: |
+      children.max = 3;
+      allow.mount.devfs;
+      allow.mount.fdescfs;
+      allow.mount.tmpfs;
+      allow.chflags;
+      securelevel = 0;
+```
+
+`allow.chflags` and `securelevel = 0` are only needed to build a
+template inside the jail, as pkg sets the `schg` flag on some files.
+Inside a jail the role skips `/boot/loader.conf`. A jail cannot load
+kernel modules, so the host must have loaded `if_bridge`, `if_epair` and
+`pf` already. The role run on the host does this if it creates a bridge,
+starts a VNET jail, and sets up NAT. Each VNET jail has its own pf, so
+NAT inside it is separate from the host's.
+
+[`examples/vnet`](examples/vnet/) builds an outer jail with three inner
+jails this way, and checks that the inner jails reach the internet
+through both layers of NAT.
+
+Testing
+-------
+
+The role changes the host it runs on: zfs datasets, `/etc/jail.conf`,
+`/etc/rc.conf`, and for VNET, bridges, forwarding and pf. Test it on a
+FreeBSD VM you can throw away, never on a host you care about.
+
+The [molecule](https://ansible.readthedocs.io/projects/molecule/)
+scenarios run the role against the local host, with the `default`
+driver. They need a pool named `zroot`, `sudo` for the user running
+them, and `devel/py-molecule-plugins`, `net/py-netaddr` and
+`sysutils/ansible`:
+
+```
+make test-default       # build a template
+make test-instances     # jails from the template
+make test-pkgbase       # template from pkgbase, FreeBSD 15 and later
+make test-tarball       # template from release tarballs
+make test-vnet          # bridge99, NAT, and three VNET jails
+make destroy            # remove what any scenario left behind
+```
+
+Each scenario destroys, converges, verifies, and destroys. The default,
+with_instances and vnet scenarios also converge a second time, to check
+that nothing changes. Run `test-vnet` last, as it changes
+host networking.
+
+The `.builds/` manifests run the same targets on
+[sourcehut builds](https://builds.sr.ht/) for FreeBSD 14, 15 and
+CURRENT, on a fresh VM each time. Their images use UFS, so the manifests
+create `zroot` on a file-backed memory disk first. Submit one with
+`hut builds submit -f .builds/freebsd-15.yml`.
+
+The [VNET example](examples/vnet/) is also a test, over ssh rather than
+locally, and it needs internet access from the jail host. See its README.
 
 License
 -------

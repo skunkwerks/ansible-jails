@@ -1,0 +1,43 @@
+---
+# Settings for the role run inside the outer jail, which has its own
+# network stack. Its bridge0 exists only there, so the name and subnets
+# cannot clash with the jail host:
+#
+#   outer   bridge0   192.168.200.1/24    fd00:192:168:200::1/64
+#   inner1  epair11b  192.168.200.11/24   fd00:192:168:200::11/64
+#   inner2  epair12b  192.168.200.12/24   fd00:192:168:200::12/64
+#   inner3  epair13b  192.168.200.13/24   fd00:192:168:200::13/64
+#
+# pf inside outer translates bridge0 to outer's address on epair1b, and
+# the jail host translates that again on the way out.
+
+# the dataset delegated to outer, so templates and clones live under
+# zroot/outer/jails, mounted at /jails inside outer
+jails_zpool: zroot/outer
+jails_mount: /jails
+
+jails_bridges:
+  - name: bridge0
+    ip4_addr: 192.168.200.1/24
+    ip6_addr: fd00:192:168:200::1/64
+    # out of outer's default route interface, epair1b
+    nat: true
+    nat6: true
+
+# the epair unit matches the last octet
+jails_list:
+  - name: inner1
+    vnet: bridge0
+    ip4_addr: epair11b|192.168.200.11/24
+    ip6_addr: epair11b|fd00:192:168:200::11/64
+    groups: [inners]
+  - name: inner2
+    vnet: bridge0
+    ip4_addr: epair12b|192.168.200.12/24
+    ip6_addr: epair12b|fd00:192:168:200::12/64
+    groups: [inners]
+  - name: inner3
+    vnet: bridge0
+    ip4_addr: epair13b|192.168.200.13/24
+    ip6_addr: epair13b|fd00:192:168:200::13/64
+    groups: [inners]

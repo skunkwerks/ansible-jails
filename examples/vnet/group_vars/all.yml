@@ -1,0 +1,13 @@
+---
+# shared by the jail host and every jail, which the role adds with
+# add_host and so do not see host_vars/jailhost.yml. sshjail logs in to
+# the jail host as this user, then runs jexec with become.
+ansible_user: admin
+ansible_python_interpreter: /usr/local/bin/python3
+# uncomment if the jail host uses doas instead of sudo
+# ansible_become_method: community.general.doas
+
+# Quad9, reachable over either family, for outer and the inner jails
+jails_resolv_conf: |
+  nameserver 9.9.9.9
+  nameserver 2620:fe::fe

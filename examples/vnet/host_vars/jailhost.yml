@@ -1,0 +1,44 @@
+---
+# The jail host runs one jail, outer, on bridge100:
+#
+#   jailhost  bridge100  192.168.100.1/24   fd00:192:168:100::1/64
+#   outer     epair1b    192.168.100.2/24   fd00:192:168:100::2/64
+#
+# pf on the jail host translates bridge100 to its own addresses on the
+# interface with its default IPv4 route. The inner jails are not set up
+# here, see group_vars/outer.yml.
+
+jails_zpool: zroot
+jails_mount: /jails
+
+jails_bridges:
+  - name: bridge100
+    ip4_addr: 192.168.100.1/24
+    ip6_addr: fd00:192:168:100::1/64
+    nat: true
+    nat6: true
+
+jails_list:
+  - name: outer
+    vnet: bridge100
+    ip4_addr: epair1b|192.168.100.2/24
+    ip6_addr: epair1b|fd00:192:168:100::2/64
+    groups: [outer]
+    # delegated to outer, which clones its own jails beneath it.
+    # site.yml creates it with jailed=on
+    zfs: zroot/outer
+    # mounts the delegated dataset, and starts the inner jails, at boot
+    daemons:
+      - zfs
+    # outer runs jail(8) itself, so it needs room for children, and must
+    # be allowed to mount what the inner jails mount. It also builds its
+    # own template, and pkg sets the schg flag on files such as libc,
+    # which needs allow.chflags and a securelevel below 1. The inner
+    # jails still run at securelevel 2.
+    tunables: |
+      children.max = 3;
+      allow.mount.devfs;
+      allow.mount.fdescfs;
+      allow.mount.tmpfs;
+      allow.chflags;
+      securelevel = 0;
