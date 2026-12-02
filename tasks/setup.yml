@@ -267,6 +267,8 @@
       line: "{{ item }}"
     loop:
       - 'kern.racct.enable=1'
+    # a jail shares the host's kernel, and has no loader.conf
+    when: "'jails' not in ansible_facts['virtualization_tech_guest'] | default([])"
     tags: jails, loader
 
   - name: create global jail.conf file

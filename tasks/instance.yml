@@ -14,7 +14,12 @@
     instance_dir: '{{ jails_mount ~ instance_path }}'
     instance_etc: '{{ jails_mount ~ instance_path ~ "/etc" }}'
     instance_facts: '{{ jails_mount ~ instance_path ~ "/usr/local/etc/ansible/facts.d" }}'
-    instance_name: '{{ instance.name ~ "@" ~ ansible_ssh_host }}'
+    # sshjail inventory name. When the role runs inside a jail, which
+    # sshjail names parent@host, the new jails are children of it, and
+    # the host's jls lists them as parent.name
+    instance_name: '{{ (inventory_hostname.split("@")[0] ~ "." ~ instance.name ~ "@" ~ inventory_hostname.split("@", 1)[1])
+                       if "@" in inventory_hostname
+                       else (instance.name ~ "@" ~ ansible_ssh_host) }}'
     instance_groups: '{{ instance.groups | default([]) }}'
     instance_hostname: '{{ instance.hostname | default(instance.name) }}'
     instance_packages: '{{ instance.packages | default([]) | join(" ") }}'
