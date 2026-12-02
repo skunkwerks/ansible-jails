@@ -68,7 +68,8 @@ Requirements
 
 - zfs-enabled FreeBSD on target machines
 - these packages on your ansible playbook host:
-    - net/py-netaddr
+    - net/py-netaddr, which the role installs with pkg if that host
+        runs FreeBSD, unless `jails_install_controller_deps` is false
     - sysutils/ansible-sshjail
     - security/sudo
 - these packages on the target ansible jail host:

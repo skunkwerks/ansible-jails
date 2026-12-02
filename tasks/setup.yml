@@ -23,9 +23,44 @@
       {{ out }}
   tags: always
 
-# the instance facts template needs ipaddr, which runs on the controller
+# the instance facts template needs ipaddr, which runs on the controller.
+# ansible.utils tries to import netaddr once, when the filter is first
+# used, so it must be installed before then for this run to find it
 - name: check controller dependencies
   block:
+    - name: check for netaddr on the controller
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_playbook_python }}'
+          - '-c'
+          - |
+            import sys
+            print("py%d%d" % sys.version_info[:2])
+            print(sys.platform)
+            import netaddr
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: jails_controller_netaddr
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: jails_install_controller_deps | bool
+
+    # e.g. py312-netaddr, for the python that runs ansible
+    - name: install netaddr on a FreeBSD controller
+      community.general.pkgng:
+        name: '{{ jails_controller_netaddr.stdout_lines[0] }}-netaddr'
+        state: present
+      delegate_to: localhost
+      become: true
+      run_once: true
+      when:
+        - jails_install_controller_deps | bool
+        - jails_controller_netaddr.rc != 0
+        - jails_controller_netaddr.stdout_lines | length == 2
+        - jails_controller_netaddr.stdout_lines[1] is match("freebsd")
+
     - name: check ansible.utils and netaddr on the controller
       set_fact:
         jails_ipaddr_check: "{{ '192.0.2.1/24' | ansible.utils.ipaddr('address') }}"

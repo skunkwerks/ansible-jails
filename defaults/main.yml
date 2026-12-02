@@ -12,6 +12,10 @@ jails_instance_conf:  'templates/instance.conf.j2.default'
 # most people will pick their own
 jails_resolv_conf:    'nameserver 9.9.9.9'
 
+# install net/py-netaddr with pkg on the ansible controller, if it is
+# FreeBSD and the python that runs ansible cannot import netaddr
+jails_install_controller_deps: true
+
 # if you want to assign a custom FQDN to each jail
 # this is not required for provisioning
 # jails will default to $jail_name.$jail_host
