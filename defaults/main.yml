@@ -18,9 +18,10 @@ jails_resolv_conf:    'nameserver 9.9.9.9'
 jails_domain:     ''
 
 # actually only the final URL parameter needs to be set
-# releases live under releases/, CURRENT and STABLE under snapshots/
+# releases, and their BETA and RC builds, live under releases/, CURRENT
+# and STABLE under snapshots/
 jails_site:       '{{ "https://download.freebsd.org/ftp/" ~
-                      ("releases" if jails_target is search("-RELEASE$") else "snapshots") }}'
+                      ("releases" if jails_target is search("-(RELEASE|BETA[0-9]+|RC[0-9]+)$") else "snapshots") }}'
 jails_arch:       '{{ "aarch64" if ansible_facts["machine"] == "arm64" else ansible_facts["machine"] }}'
 jails_machine:    '{{ ansible_facts["machine"] }}'
 # the host's own release without patch level, e.g. 15.1-RELEASE or 16.0-CURRENT
@@ -47,10 +48,12 @@ jails_base_pkg_major:      '{{ jails_target.split(".")[0] }}'
 jails_base_pkg_minor:      '{{ jails_target.split("-")[0].split(".")[1] | default("0") }}'
 jails_base_pkg_abi:        'FreeBSD:{{ jails_base_pkg_major }}:{{ jails_arch }}'
 jails_base_pkg_osversion:  '{{ jails_base_pkg_major | int * 100000 + jails_base_pkg_minor | int * 1000 }}'
-# releases have per-minor repos, everything else tracks base_latest
+# releases, and their BETA and RC builds, have per-minor repos signed
+# with the release keys. STABLE tracks base_latest, signed with another
+# key that a release host does not have
 jails_base_pkg_url:        '{{ "pkg+https://pkg.FreeBSD.org/" ~ jails_base_pkg_abi ~ "/" ~
                               ("base_release_" ~ jails_base_pkg_minor
-                               if jails_target is search("-RELEASE") else "base_latest") }}'
+                               if jails_target is search("-(RELEASE|BETA[0-9]+|RC[0-9]+)$") else "base_latest") }}'
 # signing keys on the jail host, copied into the template before install
 # as pkg --rootdir resolves fingerprints inside the new root
 jails_base_pkg_keys:       '/usr/share/keys/pkgbase-{{ jails_base_pkg_major }}'
