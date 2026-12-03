@@ -317,6 +317,66 @@ managed separately from critical jailed data:
 If this dataset is set with `canmount: off`, you can create child
 datasets that can mounted at arbitrary locations within the jail.
 
+Adding mountpoints
+------------------
+
+Host directories, tmpfs, and other filesystems can be mounted into a jail
+with the jail.conf `mount` parameter. Each entry is a single line in
+[`fstab(5)`](https://man.freebsd.org/fstab) format: source, mountpoint,
+type, options, dump, and pass. `${path}` expands to the jail's root:
+
+```
+mount += "tmpfs  ${path}/tmp       tmpfs  rw,mode=1777 0 0";
+mount += "/repos ${path}/repos     nullfs rw           0 0";
+mount += "/usr/src ${path}/usr/src nullfs ro           0 0";
+```
+
+[`jail(8)`](https://man.freebsd.org/jail) mounts these on the host, in
+order, when the jail is created, and unmounts them in reverse order when
+it is removed, so no matching `exec.release` umount lines are needed.
+Keep these points in mind:
+
+- the mountpoint must already exist inside the jail, and no part of
+    its path inside the jail may be a symlink, or the jail fails to
+    start. Instances are clones of the template, so create the
+    directory in the instance or via `jails_template_role`
+- list parents before children, e.g. `/projects/rx` before
+    `/projects/rx/ports`, so that the child is not hidden by the parent
+- prefer `ro` for nullfs mounts, as an `rw` mount gives the jail write
+    access to the host's files
+- Linux compatibility mounts (`linprocfs`, `linsysfs`, a `devfs` with
+    its own ruleset under `compat/linux/dev`) need a suitable
+    `devfs_ruleset`. mount(8) loads the filesystem modules itself, but
+    running Linux binaries needs `linux_enable="YES"` on the host
+- `allow.mount` is not required, as the host performs these mounts,
+    not the jail
+- a jail that fails to start unmounts whatever it had already mounted.
+    A stop that fails after the jail is removed can leave mounts behind,
+    and `service jail stop` skips jails that no longer exist, so clean
+    up with `jail -f /etc/jail.conf.d/<name>.conf -Cr <name>`, which runs
+    only the post-removal steps: `exec.poststop`, unmounts, removing
+    IP addresses, and `exec.release`. Expect warnings for anything already
+    unmounted
+
+The default per-instance template has no dedicated variable for mounts,
+but `tunables` is copied verbatim into the jail's block, so mounts can
+be added per jail. No escaping is needed, as Jinja leaves `${path}` alone:
+
+```yaml
+jails_list:
+  - name: horse
+    tunables: |
+      mount += "tmpfs  ${path}/var/cache/build tmpfs  rw,size=1g 0 0";
+      mount += "/repos ${path}/repos           nullfs ro         0 0";
+```
+
+For a tmpfs on `/tmp`, set `tmp: true` on the jail instead, which the
+default template mounts and unmounts itself. Do not also add a `mount`
+line for `/tmp`, or it is mounted twice.
+
+For anything more involved, such as the Linux compatibility mounts,
+provide a custom template with `jail_conf:`.
+
 VNET jails
 ----------
 
