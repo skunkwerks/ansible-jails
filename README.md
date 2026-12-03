@@ -209,6 +209,9 @@ Example Playbook
         # read jail(8) for more useful settings
         allow.maximum.damage;
         permit.mayhem;
+    # a tmpfs on /tmp, mounted and unmounted by jail(8)
+    - name: affogato
+      tmp: true
     # bind a zfs dataset into the jail
     # the dataset must exist, with properties jailed=on and mountpoint set
     - name: full_cream

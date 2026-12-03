@@ -56,9 +56,10 @@
 {% if instance.zfs is defined %}
     exec.created+="/sbin/zfs jail {{ instance.name }} {{ instance.zfs }}";
 {% endif %}
-{% if instance.tmp is defined %}
-    exec.created+="test -c {{ instance_dir }}/tmp || mount -t tmpfs tmpfs {{ instance_dir }}/tmp";
-    exec.release+="umount -f {{ instance_dir }}/tmp";
+    # tmp: true mounts a tmpfs on /tmp. jail(8) mounts it before the
+    # jail is created, and unmounts it after removal or a failed start
+{% if instance.tmp | default(false) | bool %}
+    mount+="tmpfs {{ instance_dir }}/tmp tmpfs rw,mode=1777 0 0";
 {% endif %}
 {% if instance.zfs is defined %}
     exec.release+="umount -f {{ instance.zfs }}";

@@ -327,3 +327,20 @@
       register: python_check
       changed_when: false
       failed_when: python_check.rc != 0
+
+    # -- tmp: true gives testjail2 a tmpfs on /tmp, testjail1 has none --
+    - name: Read the filesystem type of /tmp in each jail
+      ansible.builtin.command:
+        cmd: /bin/df -T {{ instance_base }}/{{ item }}/tmp
+      loop:
+        - testjail1
+        - testjail2
+      register: tmp_fs
+      changed_when: false
+
+    - name: Verify only testjail2 has a tmpfs on /tmp
+      ansible.builtin.assert:
+        that:
+          - tmp_fs.results[0].stdout_lines[-1].split()[1] != 'tmpfs'
+          - tmp_fs.results[1].stdout_lines[-1].split()[1] == 'tmpfs'
+        fail_msg: '{{ tmp_fs.results | map(attribute="stdout_lines") | map("last") | list }}'

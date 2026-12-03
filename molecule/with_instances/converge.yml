@@ -30,6 +30,7 @@
           - syslogd
       - name: testjail2
         hostname: testjail2.example.com
+        tmp: true
         ip4_addrs:
           - 'lo0|127.0.0.3/32'
           - 'lo0|127.0.0.4/32'
