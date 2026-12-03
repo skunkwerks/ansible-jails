@@ -23,6 +23,9 @@ provisioner:
       localhost:
         ansible_connection: local
         ansible_python_interpreter: /usr/local/bin/python
+        # the host's resolvers, as CI VMs may refuse others, such as the
+        # role's default 9.9.9.9, which pkg --chroot uses in the template
+        jails_resolv_conf: "{{ lookup('file', '/etc/resolv.conf') ~ '\n' }}"
   env:
     ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
 verifier:
